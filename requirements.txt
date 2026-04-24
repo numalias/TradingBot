@@ -1,6 +1,6 @@
-ccxt==4.3.85
+ccxt==4.5.50
 ta==0.11.0
-anthropic==0.34.0
+anthropic==0.97.0
 requests==2.32.3
 APScheduler==3.10.4
 python-dotenv==1.0.1
