@@ -1,5 +1,6 @@
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import datetime
+from typing import Literal
 
 @dataclass
 class Candle:
@@ -37,7 +38,7 @@ class Indicators:
 @dataclass
 class SRLevel:
     price: float
-    level_type: str   # "support" | "resistance"
+    level_type: Literal["support", "resistance"]
     strength: int     # number of times price tested this level
 
 @dataclass
@@ -48,11 +49,11 @@ class SignalSummary:
     trend: dict[str, str]        # timeframe -> "bullish"|"bearish"|"neutral"
     volume_spike: bool
     breakout: bool
-    breakout_direction: str | None
+    breakout_direction: Literal["up", "down"] | None
 
 @dataclass
 class Decision:
-    action: str              # "BUY" | "SELL" | "HOLD"
+    action: Literal["BUY", "SELL", "HOLD"]
     confidence: float        # 0.0–1.0
     position_size_pct: float # 0–50
     entry_price: float
