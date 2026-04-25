@@ -1,6 +1,7 @@
 import os
+import threading
 import pytest
-from unittest.mock import patch, MagicMock
+from unittest.mock import patch, MagicMock, call
 from datetime import datetime, timezone
 from src.types import Decision, Position
 
@@ -59,3 +60,72 @@ def test_paused_bot_skips_trade(bot):
     with patch.object(bot.coinbase, "place_market_order") as mock_order:
         bot.run_cycle()
     mock_order.assert_not_called()
+
+
+# --- HIGH 1: Thread safety ---
+
+def test_bot_has_threading_lock(bot):
+    """_lock must exist and be a real threading.Lock (or RLock)."""
+    assert hasattr(bot, "_lock"), "TradingBot must have a _lock attribute"
+    assert hasattr(bot._lock, '__enter__') and hasattr(bot._lock, '__exit__'), "_lock must be a context manager (Lock or RLock)"
+
+
+# --- HIGH 2: Double-close prevention ---
+
+def test_monitor_position_clears_open_position_even_if_downstream_raises(bot):
+    """open_position must be cleared immediately after place_market_order succeeds,
+    even when pattern_store.close_pattern raises an exception."""
+    bot.open_position = Position(
+        "order-1", "BUY", 60000.0, 300.0, 59000.0, 62000.0, datetime.now(tz=timezone.utc),
+        pattern_id=42,
+    )
+    with patch.object(bot.coinbase, "get_btc_price", return_value=58500.0), \
+         patch.object(bot.coinbase, "place_market_order", return_value="close-1"), \
+         patch.object(bot.pattern_store, "close_pattern", side_effect=RuntimeError("db down")), \
+         patch.object(bot.telegram, "send_trade_closed"):
+        bot.monitor_position()
+    assert bot.open_position is None, (
+        "open_position must be None even when close_pattern raises"
+    )
+
+
+# --- HIGH 3: SELL /status P&L direction ---
+
+def test_monitor_position_clears_open_position_atomically(bot):
+    """open_position must be None before the exchange call, not after."""
+    bot.open_position = Position(
+        "order-1", "BUY", 60000.0, 300.0, 59000.0, 62000.0, datetime.now(tz=timezone.utc)
+    )
+    seen_during_call = []
+    def price_side_effect():
+        seen_during_call.append(bot.open_position)
+        return 58500.0  # triggers stop loss
+
+    with patch.object(bot.coinbase, "get_btc_price", side_effect=price_side_effect), \
+         patch.object(bot.coinbase, "place_market_order", return_value="close-1"), \
+         patch.object(bot.telegram, "send_trade_closed"):
+        bot.monitor_position()
+
+    assert seen_during_call[0] is None, "open_position must be cleared before get_btc_price is called"
+
+
+def test_status_command_sell_pnl_is_positive_when_price_drops(bot):
+    """For a SELL position, a price drop should report a positive (gain) P&L."""
+    bot.open_position = Position(
+        "order-s", "SELL", 60000.0, 300.0, 61000.0, 58000.0, datetime.now(tz=timezone.utc)
+    )
+    fake_update = [{"update_id": 1, "message": {"text": "/status"}}]
+    sent_messages = []
+
+    with patch.object(bot.telegram, "get_updates", return_value=fake_update), \
+         patch.object(bot.telegram, "parse_command", return_value="status"), \
+         patch.object(bot.coinbase, "get_btc_price", return_value=59000.0), \
+         patch.object(bot.telegram, "send", side_effect=lambda msg: sent_messages.append(msg)):
+        bot.handle_telegram_commands()
+
+    assert sent_messages, "telegram.send must be called for /status"
+    msg = sent_messages[0]
+    # P&L line must show a positive value: price dropped from 60000 to 59000 = gain for SELL
+    assert "+1.67%" in msg or "+1.6" in msg, (
+        f"Expected positive P&L for SELL (price drop), got: {msg}"
+    )

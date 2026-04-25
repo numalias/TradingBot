@@ -1,5 +1,6 @@
 import logging
 import os
+import threading
 from datetime import datetime, timezone
 
 from apscheduler.schedulers.blocking import BlockingScheduler
@@ -25,6 +26,7 @@ class TradingBot:
         self.telegram = TelegramHandler(config.telegram_bot_token, config.telegram_chat_id)
         self.pattern_store = PatternStore(config.db_path)
         self.risk = RiskManager(config.max_position_size_pct)
+        self._lock = threading.Lock()
         self.open_position: Position | None = None
         self.paused: bool = False
         self._consecutive_errors: int = 0
@@ -45,9 +47,10 @@ class TradingBot:
         )
 
     def run_cycle(self) -> None:
-        if self.paused:
-            log.info("Bot is paused — skipping cycle")
-            return
+        with self._lock:
+            if self.paused:
+                log.info("Bot is paused — skipping cycle")
+                return
 
         try:
             summary = self._fetch_signal_summary()
@@ -55,11 +58,14 @@ class TradingBot:
             log.info(f"Decision: {decision.action} confidence={decision.confidence:.2f}")
 
             if decision.action == "HOLD" or decision.confidence < self.config.confidence_threshold:
-                self._consecutive_errors = 0
+                with self._lock:
+                    self._consecutive_errors = 0
                 return
 
+            with self._lock:
+                open_pos = self.open_position
             balance = self.coinbase.get_usd_balance()
-            ok, reason = self.risk.validate(decision, balance, self.open_position)
+            ok, reason = self.risk.validate(decision, balance, open_pos)
             if not ok:
                 log.warning(f"Trade rejected: {reason}")
                 return
@@ -78,16 +84,17 @@ class TradingBot:
                 decision.entry_price,
             )
 
-            self.open_position = Position(
-                order_id=order_id,
-                action=decision.action,
-                entry_price=decision.entry_price,
-                size_usd=size_usd,
-                stop_loss=decision.stop_loss,
-                take_profit=decision.take_profit,
-                opened_at=datetime.now(tz=timezone.utc),
-                pattern_id=pattern_id,
-            )
+            with self._lock:
+                self.open_position = Position(
+                    order_id=order_id,
+                    action=decision.action,
+                    entry_price=decision.entry_price,
+                    size_usd=size_usd,
+                    stop_loss=decision.stop_loss,
+                    take_profit=decision.take_profit,
+                    opened_at=datetime.now(tz=timezone.utc),
+                    pattern_id=pattern_id,
+                )
 
             self.telegram.send_trade_opened(
                 decision.action,
@@ -97,60 +104,77 @@ class TradingBot:
                 decision.take_profit,
                 decision.reasoning,
             )
-            self._consecutive_errors = 0
-
-        except Exception as e:
-            self._consecutive_errors += 1
-            log.error(f"Cycle error: {e}")
-            if self._consecutive_errors >= 3:
-                self.telegram.send_error(f"3 consecutive failures: {e}")
+            with self._lock:
                 self._consecutive_errors = 0
 
+        except Exception as e:
+            with self._lock:
+                self._consecutive_errors += 1
+                errors = self._consecutive_errors
+            log.error(f"Cycle error: {e}")
+            if errors >= 3:
+                self.telegram.send_error(f"3 consecutive failures: {e}")
+                with self._lock:
+                    self._consecutive_errors = 0
+
     def monitor_position(self) -> None:
-        if self.open_position is None:
-            return
-        try:
+        with self._lock:
             pos = self.open_position
+            if pos is None:
+                return
+            self.open_position = None  # claim the position atomically
+        try:
             price = self.coinbase.get_btc_price()
             hit_sl = (pos.action == "BUY" and price <= pos.stop_loss) or \
                      (pos.action == "SELL" and price >= pos.stop_loss)
             hit_tp = (pos.action == "BUY" and price >= pos.take_profit) or \
                      (pos.action == "SELL" and price <= pos.take_profit)
 
-            if hit_sl or hit_tp:
-                close_side = "SELL" if pos.action == "BUY" else "BUY"
-                self.coinbase.place_market_order(close_side, "BTC-USD", pos.size_usd)
+            if not (hit_sl or hit_tp):
+                with self._lock:
+                    if self.open_position is None:  # only restore if run_cycle hasn't opened a new position
+                        self.open_position = pos
+                return
 
-                pnl_pct = ((price - pos.entry_price) / pos.entry_price) * 100
-                if pos.action == "SELL":
-                    pnl_pct = -pnl_pct
-                pnl_usd = pos.size_usd * pnl_pct / 100
+            close_side = "SELL" if pos.action == "BUY" else "BUY"
+            self.coinbase.place_market_order(close_side, "BTC-USD", pos.size_usd)
 
-                if pos.pattern_id is not None:
-                    self.pattern_store.close_pattern(pos.pattern_id, price)
+            pnl_pct = ((price - pos.entry_price) / pos.entry_price) * 100
+            if pos.action == "SELL":
+                pnl_pct = -pnl_pct
+            pnl_usd = pos.size_usd * pnl_pct / 100
 
-                self.telegram.send_trade_closed(
-                    pos.action, pos.entry_price, price, pnl_usd, pnl_pct
-                )
-                label = "TP" if hit_tp else "SL"
-                log.info(f"Position closed at {label}: {pnl_pct:+.2f}%")
-                self.open_position = None
+            if pos.pattern_id is not None:
+                self.pattern_store.close_pattern(pos.pattern_id, price)
+
+            self.telegram.send_trade_closed(
+                pos.action, pos.entry_price, price, pnl_usd, pnl_pct
+            )
+            label = "TP" if hit_tp else "SL"
+            log.info(f"Position closed at {label}: {pnl_pct:+.2f}%")
 
         except Exception as e:
             log.error(f"Monitor error: {e}")
+            # open_position stays None — operator must reconcile if order was sent
 
     def handle_telegram_commands(self) -> None:
         try:
-            updates = self.telegram.get_updates(offset=self._last_update_id + 1)
+            with self._lock:
+                offset = self._last_update_id + 1
+            updates = self.telegram.get_updates(offset=offset)
             for update in updates:
-                self._last_update_id = update["update_id"]
+                with self._lock:
+                    self._last_update_id = update["update_id"]
                 text = update.get("message", {}).get("text", "")
                 cmd = self.telegram.parse_command(text)
                 if cmd == "status":
-                    if self.open_position:
+                    with self._lock:
                         pos = self.open_position
+                    if pos:
                         price = self.coinbase.get_btc_price()
                         pnl = ((price - pos.entry_price) / pos.entry_price) * 100
+                        if pos.action == "SELL":
+                            pnl = -pnl
                         self.telegram.send(
                             f"📊 *Open {pos.action}*\n"
                             f"Entry: `${pos.entry_price:,.2f}`\n"
@@ -163,10 +187,12 @@ class TradingBot:
                     bal = self.coinbase.get_usd_balance()
                     self.telegram.send(f"💰 Balance: `${bal:,.2f} USD`")
                 elif cmd == "pause":
-                    self.paused = True
+                    with self._lock:
+                        self.paused = True
                     self.telegram.send("⏸ Trading paused.")
                 elif cmd == "resume":
-                    self.paused = False
+                    with self._lock:
+                        self.paused = False
                     self.telegram.send("▶️ Trading resumed.")
                 elif cmd == "history":
                     rows = self.pattern_store.get_similar({}, limit=10)
