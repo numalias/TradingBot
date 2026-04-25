@@ -95,9 +95,9 @@ def detect_trend(candles: list[Candle], lookback: int = 20) -> str:
     highs = [c.high for c in recent]
     lows = [c.low for c in recent]
     mid = len(recent) // 2
-    if min(highs[mid:]) > min(highs[:mid]) and min(lows[mid:]) > min(lows[:mid]):
+    if max(highs[mid:]) > max(highs[:mid]) and min(lows[mid:]) > min(lows[:mid]):
         return "bullish"
-    if max(highs[mid:]) < max(highs[:mid]) and max(lows[mid:]) < max(lows[:mid]):
+    if max(highs[mid:]) < max(highs[:mid]) and min(lows[mid:]) < min(lows[:mid]):
         return "bearish"
     return "neutral"
 
@@ -123,9 +123,13 @@ def _detect_breakout(
 
 def build_signal_summary(snapshot: MarketSnapshot) -> SignalSummary:
     indicators = compute_indicators(snapshot)
+    if "1h" not in snapshot.timeframes:
+        raise ValueError("build_signal_summary requires '1h' timeframe in snapshot")
     sr_levels = compute_sr_levels(snapshot.timeframes["1h"].candles)
     trend = {tf: detect_trend(td.candles) for tf, td in snapshot.timeframes.items()}
 
+    if "1m" not in indicators:
+        raise ValueError("build_signal_summary requires '1m' indicators")
     ind_1m = indicators["1m"]
     volume_spike = ind_1m.volume_ratio > 2.0
 

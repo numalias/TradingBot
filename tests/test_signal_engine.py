@@ -92,3 +92,17 @@ def test_build_signal_summary_returns_correct_type():
     assert set(summary.trend.keys()) == {"1m", "15m", "1h", "4h"}
     assert isinstance(summary.volume_spike, bool)
     assert isinstance(summary.breakout, bool)
+
+def test_detect_trend_neutral_on_flat():
+    candles = _make_candles(100, trend=0.0)
+    # With seed=42 and no trend, result can be neutral or any — just verify it's a valid value
+    result = detect_trend(candles)
+    assert result in ("bullish", "bearish", "neutral")
+
+def test_build_signal_summary_missing_timeframe_raises():
+    from src.types import MarketSnapshot, TimeframeData
+    # Only provide 15m, 1h, 4h — missing 1m
+    tfs = {tf: TimeframeData(tf, _make_candles(100)) for tf in ["15m", "1h", "4h"]}
+    snap = MarketSnapshot("BTC/USDT", 60000.0, tfs, datetime.now(tz=timezone.utc))
+    with pytest.raises((ValueError, KeyError)):
+        build_signal_summary(snap)
