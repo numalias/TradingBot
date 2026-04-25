@@ -30,3 +30,15 @@ def test_cancel_order(client):
     with patch("src.coinbase_client.requests.post", return_value=_mock_response(fake)):
         result = client.cancel_order("abc-123")
     assert result is True
+
+def test_place_market_order_raises_on_rejection(client):
+    fake = {"success": False, "error_response": {"message": "Insufficient funds"}}
+    with patch("src.coinbase_client.requests.post", return_value=_mock_response(fake)):
+        with pytest.raises(RuntimeError, match="Insufficient funds"):
+            client.place_market_order("BUY", "BTC-USD", 500.0)
+
+def test_get_btc_price_raises_on_empty_pricebooks(client):
+    fake = {"pricebooks": []}
+    with patch("src.coinbase_client.requests.get", return_value=_mock_response(fake)):
+        with pytest.raises(ValueError, match="No ask prices"):
+            client.get_btc_price()

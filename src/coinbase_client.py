@@ -50,6 +50,9 @@ class CoinbaseClient:
                 "market_market_ioc": {"quote_size": str(round(size_usd, 2))}
             },
         })
+        # body must be sent as raw string (data=) because the HMAC signature was
+        # computed over the same serialized string — using json= would re-serialize
+        # and break the signature.
         resp = requests.post(
             BASE_URL + path,
             headers=self._headers("POST", path, body),
@@ -57,7 +60,10 @@ class CoinbaseClient:
         )
         resp.raise_for_status()
         data = resp.json()
-        return data.get("success_response", {}).get("order_id", "")
+        if not data.get("success"):
+            error = data.get("error_response", {})
+            raise RuntimeError(f"Order rejected: {error.get('message', 'unknown')}")
+        return data["success_response"]["order_id"]
 
     def cancel_order(self, order_id: str) -> bool:
         path = "/api/v3/brokerage/orders/batch_cancel"
@@ -75,5 +81,7 @@ class CoinbaseClient:
         path = "/api/v3/brokerage/best_bid_ask?product_ids=BTC-USD"
         resp = requests.get(BASE_URL + path, headers=self._headers("GET", path))
         resp.raise_for_status()
-        pricebook = resp.json()["pricebooks"][0]
-        return float(pricebook["asks"][0]["price"])
+        pricebooks = resp.json().get("pricebooks", [])
+        if not pricebooks or not pricebooks[0].get("asks"):
+            raise ValueError("No ask prices available for BTC-USD")
+        return float(pricebooks[0]["asks"][0]["price"])
