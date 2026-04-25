@@ -1,3 +1,4 @@
+import os
 import sqlite3
 import json
 from datetime import datetime, timezone
@@ -8,7 +9,10 @@ class PatternStore:
         self.db_path = db_path
 
     def init_db(self) -> None:
-        with sqlite3.connect(self.db_path) as conn:
+        parent = os.path.dirname(self.db_path)
+        if parent:
+            os.makedirs(parent, exist_ok=True)
+        with sqlite3.connect(self.db_path, check_same_thread=False) as conn:
             conn.execute("""
                 CREATE TABLE IF NOT EXISTS patterns (
                     id          INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -22,10 +26,11 @@ class PatternStore:
                     closed_at   TEXT
                 )
             """)
+            conn.execute("PRAGMA journal_mode=WAL")
             conn.commit()
 
     def save_snapshot(self, setup: dict, action: str, entry_price: float) -> int:
-        with sqlite3.connect(self.db_path) as conn:
+        with sqlite3.connect(self.db_path, check_same_thread=False) as conn:
             cur = conn.execute(
                 """INSERT INTO patterns (setup_json, action, entry_price, created_at)
                    VALUES (?, ?, ?, ?)""",
@@ -36,7 +41,7 @@ class PatternStore:
             return cur.lastrowid
 
     def close_pattern(self, pattern_id: int, exit_price: float) -> None:
-        with sqlite3.connect(self.db_path) as conn:
+        with sqlite3.connect(self.db_path, check_same_thread=False) as conn:
             row = conn.execute(
                 "SELECT action, entry_price FROM patterns WHERE id = ?",
                 (pattern_id,)
@@ -57,7 +62,7 @@ class PatternStore:
             conn.commit()
 
     def get_similar(self, setup: dict, limit: int = 5) -> list[dict]:
-        with sqlite3.connect(self.db_path) as conn:
+        with sqlite3.connect(self.db_path, check_same_thread=False) as conn:
             conn.row_factory = sqlite3.Row
             rows = conn.execute(
                 """SELECT * FROM patterns WHERE outcome IS NOT NULL
@@ -70,8 +75,10 @@ class PatternStore:
             stored = json.loads(row["setup_json"])
             score = sum(
                 1 for k, v in setup.items()
-                if k in stored and isinstance(stored[k], (int, float))
-                and abs(float(stored[k]) - float(v)) / (abs(float(v)) + 1e-9) < 0.1
+                if k in stored
+                and isinstance(stored[k], (int, float))
+                and isinstance(v, (int, float))
+                and (abs(float(stored[k]) - float(v)) / ((abs(float(v)) + abs(float(stored[k]))) / 2 + 1e-9)) < 0.1
             )
             results.append((score, dict(row)))
 
