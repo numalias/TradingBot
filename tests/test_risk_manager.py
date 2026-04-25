@@ -34,3 +34,18 @@ def test_rejects_bad_rr_ratio(rm):
 def test_rejects_buy_sl_above_entry(rm):
     ok, reason = rm.validate(_decision(sl=61000.0, tp=63000.0), 1000.0, None)
     assert not ok
+
+def test_hold_with_oversized_position_passes(rm):
+    """HOLD should skip trade-level validation."""
+    ok, reason = rm.validate(_decision(action="HOLD", size_pct=60.0), 1000.0, None)
+    assert ok
+
+def test_rejects_negative_balance(rm):
+    ok, reason = rm.validate(_decision(), balance_usd=-100.0, open_position=None)
+    assert not ok
+    assert "balance" in reason.lower()
+
+def test_rejects_buy_tp_below_entry(rm):
+    ok, reason = rm.validate(_decision(tp=59000.0), 1000.0, None)
+    assert not ok
+    assert "take_profit" in reason.lower()
