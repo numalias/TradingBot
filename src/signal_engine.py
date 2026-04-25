@@ -60,3 +60,83 @@ def compute_indicators(snapshot: MarketSnapshot) -> dict[str, Indicators]:
             volume_ratio=vol_ratio,
         )
     return result
+
+
+def compute_sr_levels(candles: list[Candle], lookback: int = 50, tolerance: float = 0.002) -> list[SRLevel]:
+    prices = [c.close for c in candles[-lookback:]]
+    highs = [c.high for c in candles[-lookback:]]
+    lows = [c.low for c in candles[-lookback:]]
+    levels: list[SRLevel] = []
+
+    for i in range(2, len(highs) - 2):
+        # swing high → resistance
+        if highs[i] > highs[i-1] and highs[i] > highs[i-2] and highs[i] > highs[i+1] and highs[i] > highs[i+2]:
+            price = highs[i]
+            touches = sum(1 for p in prices if abs(p - price) / price < tolerance)
+            levels.append(SRLevel(price=price, level_type="resistance", strength=max(touches, 1)))
+        # swing low → support
+        if lows[i] < lows[i-1] and lows[i] < lows[i-2] and lows[i] < lows[i+1] and lows[i] < lows[i+2]:
+            price = lows[i]
+            touches = sum(1 for p in prices if abs(p - price) / price < tolerance)
+            levels.append(SRLevel(price=price, level_type="support", strength=max(touches, 1)))
+
+    # Merge nearby levels (within 2× tolerance)
+    merged: list[SRLevel] = []
+    for lvl in sorted(levels, key=lambda x: x.price):
+        if merged and abs(lvl.price - merged[-1].price) / merged[-1].price < tolerance * 2:
+            merged[-1].strength += lvl.strength
+        else:
+            merged.append(lvl)
+    return merged
+
+
+def detect_trend(candles: list[Candle], lookback: int = 20) -> str:
+    recent = candles[-lookback:]
+    highs = [c.high for c in recent]
+    lows = [c.low for c in recent]
+    mid = len(recent) // 2
+    if min(highs[mid:]) > min(highs[:mid]) and min(lows[mid:]) > min(lows[:mid]):
+        return "bullish"
+    if max(highs[mid:]) < max(highs[:mid]) and max(lows[mid:]) < max(lows[:mid]):
+        return "bearish"
+    return "neutral"
+
+
+def _detect_breakout(
+    snapshot: MarketSnapshot,
+    sr_levels: list[SRLevel],
+    indicators: dict[str, Indicators],
+) -> tuple[bool, str | None]:
+    price = snapshot.current_price
+    ind_1h = indicators.get("1h")
+    if not ind_1h or not sr_levels:
+        return False, None
+
+    for lvl in sr_levels:
+        tol = lvl.price * 0.003
+        if lvl.level_type == "resistance" and price > lvl.price + tol and ind_1h.volume_ratio > 1.5:
+            return True, "up"
+        if lvl.level_type == "support" and price < lvl.price - tol and ind_1h.volume_ratio > 1.5:
+            return True, "down"
+    return False, None
+
+
+def build_signal_summary(snapshot: MarketSnapshot) -> SignalSummary:
+    indicators = compute_indicators(snapshot)
+    sr_levels = compute_sr_levels(snapshot.timeframes["1h"].candles)
+    trend = {tf: detect_trend(td.candles) for tf, td in snapshot.timeframes.items()}
+
+    ind_1m = indicators["1m"]
+    volume_spike = ind_1m.volume_ratio > 2.0
+
+    breakout, breakout_direction = _detect_breakout(snapshot, sr_levels, indicators)
+
+    return SignalSummary(
+        snapshot=snapshot,
+        indicators=indicators,
+        sr_levels=sr_levels,
+        trend=trend,
+        volume_spike=volume_spike,
+        breakout=breakout,
+        breakout_direction=breakout_direction,
+    )

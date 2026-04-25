@@ -64,3 +64,31 @@ def test_volume_ratio_safe_with_zero_volume():
                           datetime.now(tz=timezone.utc))
     ind = compute_indicators(snap)["1h"]
     assert not math.isnan(ind.volume_ratio)
+
+
+from src.signal_engine import compute_sr_levels, detect_trend, build_signal_summary
+
+def test_sr_levels_returns_list():
+    candles = _make_candles(100)
+    levels = compute_sr_levels(candles)
+    assert isinstance(levels, list)
+    for lvl in levels:
+        assert lvl.level_type in ("support", "resistance")
+        assert lvl.strength >= 1
+
+def test_detect_trend_bullish_on_uptrend():
+    candles = _make_candles(100, trend=10.0)
+    assert detect_trend(candles) == "bullish"
+
+def test_detect_trend_bearish_on_downtrend():
+    candles = _make_candles(100, trend=-10.0)
+    assert detect_trend(candles) == "bearish"
+
+def test_build_signal_summary_returns_correct_type():
+    from src.types import SignalSummary
+    snap = _make_snapshot()
+    summary = build_signal_summary(snap)
+    assert isinstance(summary, SignalSummary)
+    assert set(summary.trend.keys()) == {"1m", "15m", "1h", "4h"}
+    assert isinstance(summary.volume_spike, bool)
+    assert isinstance(summary.breakout, bool)
