@@ -81,9 +81,18 @@ def parse_decision(raw: str) -> Decision:
         if match:
             raw = match.group(0)
 
-    data = json.loads(raw)
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"Claude returned non-JSON output: {raw!r}") from exc
+
+    VALID_ACTIONS = {"BUY", "SELL", "HOLD"}
+    action = data["action"].strip().upper()
+    if action not in VALID_ACTIONS:
+        raise ValueError(f"Invalid action from Claude: {data['action']!r}")
+
     return Decision(
-        action=data["action"],
+        action=action,
         confidence=float(data["confidence"]),
         position_size_pct=float(data["position_size_pct"]),
         entry_price=float(data["entry_price"]),
@@ -104,7 +113,7 @@ def get_decision(
 
     response = client.messages.create(
         model=model,
-        max_tokens=512,
+        max_tokens=1024,
         system=SYSTEM_PROMPT,
         messages=[{"role": "user", "content": prompt}],
     )

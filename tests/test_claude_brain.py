@@ -43,3 +43,17 @@ def test_get_decision_calls_claude_api():
 
     assert decision.action == "BUY"
     assert decision.confidence == 0.75
+
+def test_parse_decision_raises_on_invalid_json():
+    with pytest.raises(ValueError, match="non-JSON"):
+        parse_decision("Sorry, I cannot help with that.")
+
+def test_parse_decision_normalizes_action_case():
+    raw = '{"action":"buy","confidence":0.8,"position_size_pct":25,"entry_price":60000,"stop_loss":59000,"take_profit":62000,"reasoning":"test"}'
+    decision = parse_decision(raw)
+    assert decision.action == "BUY"
+
+def test_parse_decision_raises_on_invalid_action():
+    raw = '{"action":"MAYBE","confidence":0.8,"position_size_pct":25,"entry_price":60000,"stop_loss":59000,"take_profit":62000,"reasoning":"test"}'
+    with pytest.raises(ValueError, match="Invalid action"):
+        parse_decision(raw)
