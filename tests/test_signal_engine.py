@@ -1,3 +1,5 @@
+import math
+import pytest
 import numpy as np
 from datetime import datetime, timedelta, timezone
 from src.types import Candle, TimeframeData, MarketSnapshot
@@ -45,3 +47,20 @@ def test_ema9_above_ema21_on_uptrend():
     snap = MarketSnapshot("BTC/USDT", 60000.0, tfs, datetime.now(tz=timezone.utc))
     ind = compute_indicators(snap)["1h"]
     assert ind.ema_9 > ind.ema_21
+
+
+def test_raises_on_insufficient_candles():
+    snap = _make_snapshot(candles_per_tf=20)
+    with pytest.raises(ValueError, match="candles"):
+        compute_indicators(snap)
+
+
+def test_volume_ratio_safe_with_zero_volume():
+    candles = _make_candles(100)
+    for c in candles:
+        c.volume = 0.0
+    snap = MarketSnapshot("BTC/USDT", 60000.0,
+                          {"1h": TimeframeData("1h", candles)},
+                          datetime.now(tz=timezone.utc))
+    ind = compute_indicators(snap)["1h"]
+    assert not math.isnan(ind.volume_ratio)
