@@ -13,10 +13,14 @@ class TelegramHandler:
         return TELEGRAM_API.format(token=self.bot_token, method=method)
 
     def send(self, text: str) -> None:
-        requests.post(
+        resp = requests.post(
             self._url("sendMessage"),
             json={"chat_id": self.chat_id, "text": text, "parse_mode": "Markdown"},
-        ).raise_for_status()
+        )
+        resp.raise_for_status()
+        data = resp.json()
+        if not data.get("ok"):
+            raise RuntimeError(f"Telegram error: {data.get('description', data)}")
 
     def send_trade_opened(
         self,
@@ -30,7 +34,7 @@ class TelegramHandler:
         emoji = "🟢" if action == "BUY" else "🔴"
         self.send(
             f"{emoji} *{action} OPENED*\n"
-            f"Price: `${price:.2f}`\n"
+            f"Price: `${price:,.2f}`\n"
             f"Size: `${size_usd:.2f}`\n"
             f"Stop-Loss: `${stop_loss:.2f}`\n"
             f"Take-Profit: `${take_profit:.2f}`\n"
@@ -58,11 +62,18 @@ class TelegramHandler:
     def get_updates(self, offset: int = 0) -> list[dict]:
         resp = requests.get(
             self._url("getUpdates"),
-            params={"offset": offset, "timeout": 5},
+            params={"offset": offset, "timeout": 30},
+            timeout=35,
         )
         resp.raise_for_status()
-        return resp.json().get("result", [])
+        data = resp.json()
+        if not data.get("ok"):
+            raise RuntimeError(f"Telegram getUpdates error: {data.get('description', data)}")
+        return data.get("result", [])
 
     def parse_command(self, text: str) -> str | None:
-        text = text.strip().lstrip("/").split()[0].lower()
-        return text if text in COMMANDS else None
+        parts = text.strip().lstrip("/").split()
+        if not parts:
+            return None
+        cmd = parts[0].lower()
+        return cmd if cmd in COMMANDS else None
