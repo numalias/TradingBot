@@ -1,0 +1,47 @@
+import numpy as np
+from datetime import datetime, timedelta, timezone
+from src.types import Candle, TimeframeData, MarketSnapshot
+from src.signal_engine import compute_indicators
+
+def _make_candles(n=100, close_start=60000.0, trend=0.0):
+    candles = []
+    rng = np.random.default_rng(42)
+    for i in range(n):
+        close = close_start + trend * i + rng.standard_normal() * 50
+        candles.append(Candle(
+            timestamp=datetime.now(tz=timezone.utc) - timedelta(minutes=n - i),
+            open=close - 10,
+            high=close + 50,
+            low=close - 50,
+            close=close,
+            volume=float(100 + int(rng.integers(-10, 10))),
+        ))
+    return candles
+
+def _make_snapshot(candles_per_tf=100):
+    tfs = {}
+    for tf in ["1m", "15m", "1h", "4h"]:
+        tfs[tf] = TimeframeData(tf, _make_candles(candles_per_tf))
+    return MarketSnapshot("BTC/USDT", 60000.0, tfs, datetime.now(tz=timezone.utc))
+
+def test_compute_indicators_returns_all_timeframes():
+    snap = _make_snapshot()
+    result = compute_indicators(snap)
+    assert set(result.keys()) == {"1m", "15m", "1h", "4h"}
+
+def test_indicators_have_expected_fields():
+    snap = _make_snapshot()
+    ind = compute_indicators(snap)["1h"]
+    assert 0 <= ind.rsi_14 <= 100
+    assert ind.ema_9 > 0
+    assert ind.ema_21 > 0
+    assert ind.atr_14 > 0
+    assert ind.volume_ratio > 0
+
+def test_ema9_above_ema21_on_uptrend():
+    tfs = {}
+    for tf in ["1m", "15m", "1h", "4h"]:
+        tfs[tf] = TimeframeData(tf, _make_candles(100, trend=10.0))
+    snap = MarketSnapshot("BTC/USDT", 60000.0, tfs, datetime.now(tz=timezone.utc))
+    ind = compute_indicators(snap)["1h"]
+    assert ind.ema_9 > ind.ema_21
